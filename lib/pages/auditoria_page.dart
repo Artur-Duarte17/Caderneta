@@ -1,7 +1,6 @@
-import 'dart:convert';
+import '../widgets/detalhes_auditoria.dart';
 import 'package:flutter/material.dart';
 import '../core/app_runtime.dart';
-import '../core/auditoria_repository.dart';
 import '../core/dates.dart';
 import '../core/format.dart';
 import '../core/models.dart';
@@ -9,6 +8,7 @@ import '../core/paged_controller.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
 import '../widgets/paginacao.dart';
+import '../core/validacoes.dart';
 
 class AuditoriaPage extends StatefulWidget {
   const AuditoriaPage({super.key});
@@ -22,7 +22,11 @@ class _AuditoriaPageState extends State<AuditoriaPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _c ??= PagedController(AppScope.of(context).auditoria.listar)..atualizar();
+    _c ??= PagedController(
+      AppScope.of(context).auditoria.listar,
+      cache: 'auditoria',
+      armazenamento: AppScope.of(context).cache,
+    )..atualizar();
   }
 
   void _filtrar() {
@@ -61,14 +65,22 @@ class _AuditoriaPageState extends State<AuditoriaPage> {
             FilterField(
               child: TextField(
                 controller: _acao,
-                decoration: const InputDecoration(labelText: 'Ação'),
+                decoration: const InputDecoration(
+                  labelText: 'Ação',
+                  hintText: 'ex.: VENDA_CRIADA',
+                ),
+                inputFormatters: filtroCodigoAuditoria,
                 onSubmitted: (_) => _filtrar(),
               ),
             ),
             FilterField(
               child: TextField(
                 controller: _recurso,
-                decoration: const InputDecoration(labelText: 'Tipo de recurso'),
+                decoration: const InputDecoration(
+                  labelText: 'Tipo de recurso',
+                  hintText: 'ex.: CLIENTE',
+                ),
+                inputFormatters: filtroCodigoAuditoria,
                 onSubmitted: (_) => _filtrar(),
               ),
             ),
@@ -124,11 +136,7 @@ class _AuditoriaPageState extends State<AuditoriaPage> {
                     onPressed: () => showAppDialog(
                       context,
                       titulo: 'Detalhes da auditoria',
-                      builder: (_, _) => SelectableText(
-                        const JsonEncoder.withIndent(
-                          '  ',
-                        ).convert(semSegredos(e.json)),
-                      ),
+                      builder: (_, _) => DetalhesAuditoria(e.json),
                     ),
                     child: const Text('Ver'),
                   ),

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import '../core/validacoes.dart' show validarSenha;
 
 http.Client criarClienteSimulado() => ServidorSimulado().client;
 
@@ -51,6 +52,8 @@ class ServidorSimulado {
       'ativo': true,
     },
   ];
+  double _limitePadrao = 0;
+  final _catalogo = <Map<String, dynamic>>[];
   final _clientes = <Map<String, dynamic>>[
     {
       'id': 20,
@@ -186,8 +189,32 @@ class ServidorSimulado {
       _token++;
       return _json(null, 204);
     }
+    if (path == '/auth/lojas') {
+      if (_contas.any((c) => c['login'] == body['login'])) {
+        return _erro(409, 'CONFLITO', 'Login já em uso.');
+      }
+      final id = ++_sequencia;
+      _contas.add({
+        'id': id,
+        'pessoaId': id,
+        'nome': body['nome'],
+        'login': body['login'],
+        'perfil': 'GERENTE',
+        'ativo': true,
+        'lojaNome': body['nomeLoja'],
+        'emailConfirmado': false,
+      });
+      return _json({
+        'lojaId': id,
+        'nomeLoja': body['nomeLoja'],
+        'login': body['login'],
+      }, 201);
+    }
     if (path == '/auth/registro-cliente') {
-      final clienteId = _convites[body['codigoConvite']];
+      final codigoInformado = '${body['codigoConvite']}'
+          .replaceAll(RegExp(r'[\s-]'), '')
+          .toUpperCase();
+      final clienteId = _convites[codigoInformado];
       final cliente = _clientes
           .where((c) => c['id'] == clienteId && c['cpf'] == body['cpf'])
           .firstOrNull;
@@ -211,13 +238,73 @@ class ServidorSimulado {
         'perfil': 'CLIENTE',
         'ativo': true,
       });
-      _convites.remove(body['codigoConvite']);
+      _convites.remove(codigoInformado);
       return _json(null, 201);
+    }
+    if (path == '/auth/email/confirmar' && method == 'POST') {
+      if (!RegExp(r'^[a-f0-9]{64}$').hasMatch('${body['token']}') ||
+          body['lojaId'] == null) {
+        return _erro(400);
+      }
+      if (usuario != null) usuario!['emailConfirmado'] = true;
+      return _json({'message': 'E-mail confirmado.'});
     }
     if (usuario == null) return _erro(401);
     final perfil = usuario!['perfil'];
     final gerente = perfil == 'GERENTE', cliente = perfil == 'CLIENTE';
     if (path == '/auth/me') return _json({'usuario': usuario});
+    if (path == '/loja/configuracao') {
+      if (method == 'PUT') {
+        if (!gerente) return _erro(403);
+        _limitePadrao = (body['limiteCreditoPadrao'] as num).toDouble();
+      }
+      return _json({'limiteCreditoPadrao': _limitePadrao});
+    }
+    if (path.startsWith('/catalogo')) {
+      if (method == 'GET') {
+        return _pagina(
+          _catalogo.where(
+            (i) =>
+                (gerente && q['incluirInativos'] == 'true' ||
+                    i['ativo'] == true) &&
+                i['descricao'].toString().toLowerCase().contains(
+                  (q['q'] ?? '').toLowerCase(),
+                ),
+          ),
+          q,
+        );
+      }
+      if (!gerente) return _erro(403);
+      if (method == 'POST') {
+        final novo = {'id': ++_sequencia, ...body};
+        _catalogo.add(novo);
+        return _json(novo, 201);
+      }
+      final id = int.tryParse(path.split('/').last);
+      final item = _catalogo.where((i) => i['id'] == id).firstOrNull;
+      if (item == null) return _erro(404);
+      item.addAll(body);
+      return _json(item);
+    }
+    if (path.startsWith('/clientes/') &&
+        path.endsWith('/ativo') &&
+        method == 'PATCH') {
+      final id = int.tryParse(path.split('/')[2]);
+      final c = _clientes.where((c) => c['id'] == id).firstOrNull;
+      if (c == null) return _erro(404);
+      if (body['ativo'] == false && !gerente) return _erro(403);
+      c['ativo'] = body['ativo'];
+      return _json(c);
+    }
+    if (path == '/resumo' || path == '/me/resumo') {
+      return _json({
+        'saldo': 150.0,
+        'vencidas': 2,
+        'vendasMes': 100.0,
+        'recebidoMes': 50.0,
+        'proximoVencimento': '2026-11-20',
+      });
+    }
     if (path.startsWith('/me/')) {
       if (!cliente) return _erro(403);
       final pessoaId = usuario!['pessoaId'];
@@ -271,13 +358,47 @@ class ServidorSimulado {
         return _pagina(
           _contas.where(
             (c) =>
-                q['busca'] == null ||
-                '${c['nome']} ${c['login']}'.toLowerCase().contains(
-                  q['busca']!.toLowerCase(),
-                ),
+                (q['excluidas'] == 'true' || c['excluidoEm'] == null) &&
+                (q['busca'] == null ||
+                    '${c['nome']} ${c['login']}'.toLowerCase().contains(
+                      q['busca']!.toLowerCase(),
+                    )),
           ),
           q,
         );
+      }
+      if (path.endsWith('/perfil')) {
+        final id = int.tryParse(path.split('/')[2]);
+        final conta = _contas.where((c) => c['id'] == id).firstOrNull;
+        if (conta == null) return _erro(404);
+        final novo = body['perfil'];
+        if (novo != 'GERENTE' && novo != 'FUNCIONARIO') {
+          return _erro(400, 'PERFIL_INVALIDO', 'Use GERENTE ou FUNCIONARIO.');
+        }
+        if (conta['perfil'] == 'CLIENTE') {
+          return _erro(
+            400,
+            'REGRA_NEGOCIO',
+            'Somente contas da equipe podem ser gerente ou funcionário.',
+          );
+        }
+        if (conta['perfil'] == 'GERENTE' &&
+            novo == 'FUNCIONARIO' &&
+            conta['ativo'] == true &&
+            _contas
+                    .where(
+                      (c) => c['perfil'] == 'GERENTE' && c['ativo'] == true,
+                    )
+                    .length ==
+                1) {
+          return _erro(
+            409,
+            'ULTIMO_GERENTE',
+            'Não é possível rebaixar o último gerente ativo.',
+          );
+        }
+        conta['perfil'] = novo;
+        return _json(null, 204);
       }
       if (path.endsWith('/ativo')) {
         final id = int.tryParse(path.split('/')[2]);
@@ -301,18 +422,73 @@ class ServidorSimulado {
         return _json(null, 204);
       }
       if (path == '/auth/funcionarios') {
+        // Mesmo CPF de funcionário excluído: reativa a conta antiga (login antigo), como o backend.
+        final antiga = _contas
+            .where((c) => c['cpf'] != null && c['cpf'] == body['cpf'])
+            .firstOrNull;
+        if (antiga != null) {
+          if (antiga['excluidoEm'] == null) {
+            return _erro(
+              409,
+              'CONFLITO',
+              'Já existe um funcionário com o CPF informado.',
+            );
+          }
+          antiga
+            ..['nome'] = body['nome']
+            ..['perfil'] = 'FUNCIONARIO'
+            ..['ativo'] = true
+            ..['excluidoEm'] = null;
+          return _json({...antiga, 'reativado': true}, 201);
+        }
         if (_contas.any((c) => c['login'] == body['login'])) {
           return _erro(409, 'LOGIN_EM_USO', 'Login já cadastrado.');
         }
-        _contas.add({
+        final nova = {
           'id': ++_sequencia,
           'pessoaId': _sequencia,
           'nome': body['nome'],
+          'cpf': body['cpf'],
           'login': body['login'],
           'perfil': 'FUNCIONARIO',
           'ativo': true,
-        });
-        return _json(null, 201);
+        };
+        _contas.add(nova);
+        return _json({...nova, 'reativado': false}, 201);
+      }
+      if (path.startsWith('/usuarios/') &&
+          (method == 'DELETE' || path.endsWith('/restaurar'))) {
+        final id = int.tryParse(path.split('/')[2]);
+        final conta = _contas.where((c) => c['id'] == id).firstOrNull;
+        if (conta == null) return _erro(404);
+        if (conta['perfil'] == 'CLIENTE') {
+          return _erro(400, 'REGRA_DE_NEGOCIO', 'Somente contas da equipe.');
+        }
+        if (method == 'DELETE') {
+          if (conta['id'] == usuario?['id']) {
+            return _erro(
+              400,
+              'REGRA_DE_NEGOCIO',
+              'Você não pode excluir a própria conta.',
+            );
+          }
+          conta
+            ..['ativo'] = false
+            ..['excluidoEm'] = DateTime.now().toUtc().toIso8601String();
+          return _json(null, 204);
+        }
+        if (validarSenha(body['senha'] as String?) != null) {
+          return _erro(
+            400,
+            'VALIDACAO',
+            'senha: ${validarSenha(body['senha'] as String?)}',
+          );
+        }
+        conta
+          ..['ativo'] = true
+          ..['perfil'] = 'FUNCIONARIO'
+          ..['excluidoEm'] = null;
+        return _json(null, 204);
       }
       if (path == '/auditoria') {
         final rows = <Map<String, dynamic>>[
@@ -340,6 +516,22 @@ class ServidorSimulado {
           q,
         );
       }
+      if (path == '/relatorios/resumo') {
+        return _json({
+          'vendido': 100,
+          'recebido': 20,
+          'saldo': 80,
+          'inadimplencia': 0,
+          'quantidadeVendas': 1,
+          'clientesAtivos': 1,
+        });
+      }
+      if (path == '/relatorios/clientes') return _json(_clientes);
+      if (path == '/relatorios/pagamentos') {
+        return _json(
+          _dividas.expand((d) => (d['pagamentos'] as List)).toList(),
+        );
+      }
       return _json(
         path.endsWith('vendas-a-prazo')
             ? {'vendas': _vendas}
@@ -349,7 +541,15 @@ class ServidorSimulado {
     if (path.startsWith('/clientes/') && path.endsWith('/convite')) {
       final id = int.tryParse(path.split('/')[2]);
       if (!_clientes.any((c) => c['id'] == id)) return _erro(404);
-      final codigo = 'DEV-${++_sequencia}';
+      // Mesmo formato do backend: 20 caracteres, alfabeto sem 0/O/1/I.
+      const alfabeto = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      var n = ++_sequencia;
+      final b = StringBuffer('DEVDEVDEVD');
+      for (var i = 0; i < 10; i++) {
+        b.write(alfabeto[n % alfabeto.length]);
+        n ~/= alfabeto.length;
+      }
+      final codigo = b.toString();
       _convites[codigo] = id!;
       return _json({
         'codigo': codigo,
@@ -359,9 +559,37 @@ class ServidorSimulado {
             .toIso8601String(),
       }, 201);
     }
-    if (path == '/clientes' && method == 'GET') return _json(_clientes);
-    if (path == '/vendas' && method == 'GET') return _json(_vendas);
-    if (path == '/dividas' && method == 'GET') return _json(_dividas);
+    if (path.startsWith('/clientes/') && method == 'GET') {
+      final id = int.tryParse(path.split('/')[2]);
+      final c = _clientes.where((c) => c['id'] == id).firstOrNull;
+      return c == null ? _erro(404) : _json(c);
+    }
+    if (path == '/clientes' && method == 'GET') {
+      return _pagina(
+        _clientes.where(
+          (c) =>
+              (q['q'] ?? '').isEmpty ||
+              ('${c['nome']} ${c['cpf']} ${c['telefone']}')
+                  .toLowerCase()
+                  .contains(q['q']!.toLowerCase()),
+        ),
+        q,
+      );
+    }
+    if (path == '/vendas' && method == 'GET') {
+      return _pagina(
+        _vendas.map(
+          (v) => {
+            ...v,
+            'versao': 0,
+            'statusDivida': 'ABERTA',
+            'clienteNome': v['clienteId'] == 20 ? 'Cliente A' : 'Cliente B',
+          },
+        ),
+        q,
+      );
+    }
+    if (path == '/dividas' && method == 'GET') return _pagina(_dividas, q);
     if (path == '/clientes' && method == 'POST') {
       final novo = {...body, 'id': ++_sequencia};
       _clientes.add(novo);
@@ -377,10 +605,7 @@ class ServidorSimulado {
     }
     if (path == '/vendas' && method == 'POST') {
       final itens = body['itens'] as List;
-      final total = itens.fold<double>(
-        0,
-        (s, i) => s + (i['quantidade'] as num) * (i['precoUnitario'] as num),
-      );
+      final total = (body['valorTotal'] as num).toDouble();
       final id = ++_sequencia;
       final v = {
         'id': id,
@@ -412,7 +637,7 @@ class ServidorSimulado {
       final v = _vendas.where((v) => v['id'] == id).firstOrNull;
       if (v == null) return _erro(404);
       if (method == 'PUT') {
-        if (!gerente) return _erro(403);
+        if (cliente) return _erro(403);
         v.addAll(body);
       }
       return _json(v);

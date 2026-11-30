@@ -1,8 +1,9 @@
+import '../widgets/apresentacao_status.dart';
 import 'package:flutter/material.dart';
 import '../core/app_runtime.dart';
+import '../core/historico_service.dart';
 import '../core/dates.dart';
 import '../core/format.dart';
-import '../core/historico_service.dart';
 import '../core/models.dart';
 import '../core/paged_controller.dart';
 import '../core/theme.dart';
@@ -31,6 +32,7 @@ class _HistoricoPageState extends State<HistoricoPage> {
         size: size,
         filtros: filtros,
       ),
+      cache: widget.pessoal ? 'historico-pessoal' : 'historico',
     )..atualizar();
     _service = runtime.historico;
     _service.revisao.addListener(_dadosMudaram);
@@ -70,7 +72,8 @@ class _HistoricoPageState extends State<HistoricoPage> {
         children: [
           const PageHeader(
             titulo: 'Histórico',
-            subtitulo: 'Eventos da caderneta, do mais recente ao mais antigo',
+            subtitulo:
+                'Compras, recebimentos e lembretes registrados, do mais recente ao mais antigo',
           ),
           Wrap(
             spacing: Gap.md,

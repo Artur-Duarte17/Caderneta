@@ -16,6 +16,12 @@ const navItems = [
   NavItem('/clientes', 'Clientes', Icons.people_outline),
   NavItem('/vendas', 'Vendas', Icons.receipt_long_outlined),
   NavItem('/pagamentos', 'Pagamentos', Icons.payments_outlined),
+  NavItem('/catalogo', 'Itens frequentes', Icons.inventory_2_outlined),
+  NavItem(
+    '/configuracao-loja',
+    'Configurações da loja',
+    Icons.settings_outlined,
+  ),
   NavItem('/relatorios', 'Relatórios', Icons.bar_chart_outlined),
   NavItem('/historico', 'Histórico', Icons.history),
   NavItem('/auditoria', 'Auditoria', Icons.policy_outlined),
@@ -34,7 +40,9 @@ class AppShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sessao = AppScope.of(context).sessao;
-    if (!sessao.autenticado) return const Scaffold(body: LoadingState());
+    if (!sessao.autenticado) {
+      return const Scaffold(body: LoadingState(mensagem: 'Carregando'));
+    }
     final user = sessao.usuario!;
     final itens = navItems
         .where((i) => rotaPermitida(user.perfil, i.path))
@@ -44,26 +52,44 @@ class AppShell extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Padding(
-            padding: EdgeInsets.all(Gap.lg),
-            child: Row(
+          Padding(
+            padding: const EdgeInsets.all(Gap.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.menu_book, color: AppColors.accent),
-                SizedBox(width: Gap.sm),
-                Expanded(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
+                const Row(
+                  children: [
+                    Icon(Icons.menu_book, color: AppColors.accent),
+                    SizedBox(width: Gap.sm),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Caderneta',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (user.lojaNome.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: Gap.xs, left: 32),
                     child: Text(
-                      'Caderneta',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
+                      user.lojaNome,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
                       ),
                     ),
                   ),
-                ),
               ],
             ),
           ),
@@ -117,7 +143,11 @@ class AppShell extends StatelessWidget {
                           ),
                           Text(
                             user.perfil?.label ?? 'Perfil desconhecido',
-                            style: const TextStyle(color: Colors.white70),
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ],
                       ),
@@ -127,7 +157,13 @@ class AppShell extends StatelessWidget {
                 const SizedBox(height: Gap.sm),
                 TextButton.icon(
                   style: TextButton.styleFrom(foregroundColor: Colors.white),
-                  onPressed: sessao.ocupado ? null : sessao.sair,
+                  onPressed: sessao.ocupado
+                      ? null
+                      : () => executarComCarregamento(
+                          context,
+                          'Saindo',
+                          sessao.sair,
+                        ),
                   icon: const Icon(Icons.logout),
                   label: const Text('Sair'),
                 ),
@@ -150,9 +186,13 @@ class AppShell extends StatelessWidget {
           : AppBar(
               backgroundColor: AppColors.primary,
               foregroundColor: Colors.white,
-              title: const Text('Caderneta'),
+              title: Text(
+                user.lojaNome.isEmpty ? 'Caderneta' : user.lojaNome,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
       body: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (desktop)
             SizedBox(
@@ -162,12 +202,10 @@ class AppShell extends StatelessWidget {
           Expanded(
             child: SelectionArea(
               child: SingleChildScrollView(
-                padding: EdgeInsets.all(desktop ? Gap.xl : Gap.md),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1280),
-                    child: child,
-                  ),
+                padding: EdgeInsets.all(desktop ? Gap.lg : Gap.md),
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(width: double.infinity, child: child),
                 ),
               ),
             ),

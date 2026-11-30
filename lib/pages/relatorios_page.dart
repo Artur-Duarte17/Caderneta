@@ -4,23 +4,13 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
-import '../core/api.dart';
+import '../core/app_runtime.dart';
+import '../core/dados_relatorio.dart';
+import '../core/documentos.dart';
 import '../core/format.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
-
-class _Relatorio {
-  _Relatorio(this.vendas, this.dividas, this.clientes)
-    : _clientes = {for (final c in clientes) c.id: c};
-  final List<Venda> vendas;
-  final List<Divida> dividas;
-  final List<Cliente> clientes;
-  final Map<int, Cliente> _clientes;
-  String nome(int id) => _clientes[id]?.nome ?? 'Cliente #$id';
-  Status? statusVenda(Venda v) =>
-      dividas.where((d) => d.id == v.dividaId).firstOrNull?.status;
-}
 
 const _alturaGrafico =
     260.0; // Área útil dos gráficos; dimensão, não espaçamento.
@@ -30,28 +20,32 @@ enum _Tabela { vendas, dividas, clientes }
 class RelatoriosPage extends StatefulWidget {
   const RelatoriosPage({super.key});
   @override
-  State<RelatoriosPage> createState() => _RelatoriosPageState();
+  State<RelatoriosPage> createState() => DadosRelatoriosPageState();
 }
 
-class _RelatoriosPageState extends State<RelatoriosPage> {
+class DadosRelatoriosPageState extends State<RelatoriosPage> {
   late DateTimeRange _periodo = DateTimeRange(
     start: DateTime(DateTime.now().year, DateTime.now().month),
     end: hoje(),
   );
   _Tabela _tabela = _Tabela.vendas;
 
-  Future<_Relatorio> _load() async {
-    final api = Api.instance;
+  Future<DadosRelatorio> _load() async {
+    final api = AppScope.read(context).relatorios;
     final ini = isoDate(_periodo.start), fim = isoDate(_periodo.end);
     final r = await Future.wait([
       api.relatorioVendas(ini, fim),
       api.relatorioDividas(ini, fim),
-      api.clientes(),
+      api.relatorioPagamentos(ini, fim),
+      api.clientesRelatorio(ini, fim),
+      api.resumoRelatorio(ini, fim),
     ]);
-    return _Relatorio(
+    return DadosRelatorio(
       r[0] as List<Venda>,
       r[1] as List<Divida>,
-      r[2] as List<Cliente>,
+      r[3] as List<Cliente>,
+      r[2] as List<Pagamento>,
+      r[4] as Map<String, dynamic>,
     );
   }
 
@@ -81,27 +75,22 @@ class _RelatoriosPageState extends State<RelatoriosPage> {
           ),
         ],
       ),
-      AsyncView<_Relatorio>(
+      AsyncView<DadosRelatorio>(
         key: ValueKey(_periodo),
+        cache: 'relatorios',
+        queryKey: _periodo,
+        mensagem: 'Gerando relatório',
         load: _load,
         builder: (context, r, _) => _conteudo(context, r),
       ),
     ],
   );
 
-  Widget _conteudo(BuildContext context, _Relatorio r) {
-    final totalVendido = r.vendas.fold<double>(0, (t, v) => t + v.valorTotal);
-    final totalRecebido = r.dividas.fold<double>(0, (t, d) => t + d.valorPago);
-    final totalPendente = r.dividas
-        .where((d) => d.status.emAberto)
-        .fold<double>(0, (t, d) => t + d.valorPendente);
-    final inadimplencia = totalVendido == 0
-        ? 0.0
-        : r.dividas
-                  .where((d) => d.status == Status.vencida)
-                  .fold<double>(0, (t, d) => t + d.valorPendente) /
-              totalVendido *
-              100;
+  Widget _conteudo(BuildContext context, DadosRelatorio r) {
+    final totalVendido = (r.resumo['vendido'] as num).toDouble();
+    final totalRecebido = (r.resumo['recebido'] as num).toDouble();
+    final totalPendente = (r.resumo['saldo'] as num).toDouble();
+    final inadimplencia = (r.resumo['inadimplencia'] as num).toDouble();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -113,7 +102,7 @@ class _RelatoriosPageState extends State<RelatoriosPage> {
               label: 'Total vendido',
               valor: moeda(totalVendido),
               icon: Icons.receipt_long_outlined,
-              rodape: '${r.vendas.length} venda(s)',
+              rodape: '${r.resumo['quantidadeVendas']} venda(s)',
             ),
             StatCard(
               label: 'Total recebido',
@@ -122,19 +111,18 @@ class _RelatoriosPageState extends State<RelatoriosPage> {
               cor: AppColors.success,
             ),
             StatCard(
-              label: 'Saldo pendente',
+              label: 'Saldo atual da carteira do período',
               valor: moeda(totalPendente),
               icon: Icons.account_balance_wallet_outlined,
               cor: AppColors.warning,
             ),
             StatCard(
-              label: 'Inadimplência',
+              label: 'Vencido / saldo atual da carteira',
               valor:
                   '${inadimplencia.toStringAsFixed(1).replaceAll('.', ',')}%',
               icon: Icons.trending_down,
               cor: AppColors.danger,
-              rodape:
-                  '${r.vendas.map((v) => v.clienteId).toSet().length} cliente(s) ativos',
+              rodape: '${r.resumo['clientesAtivos']} cliente(s) ativos',
             ),
           ],
         ),
@@ -149,10 +137,7 @@ class _RelatoriosPageState extends State<RelatoriosPage> {
             ),
             SectionCard(
               titulo: 'Recebimentos por método',
-              child: SizedBox(
-                height: _alturaGrafico,
-                child: _graficoMetodos(r),
-              ),
+              child: _graficoMetodos(r),
             ),
           ],
         ),
@@ -209,10 +194,11 @@ class _RelatoriosPageState extends State<RelatoriosPage> {
     titulo: 'Sem dados no período',
   );
 
-  Widget _graficoVendas(_Relatorio r) {
+  Widget _graficoVendas(DadosRelatorio r) {
     final porDia = <DateTime, double>{};
     for (final v in r.vendas.where((v) => v.dataHora != null)) {
-      final d = DateTime(v.dataHora!.year, v.dataHora!.month, v.dataHora!.day);
+      final local = v.dataNegocio ?? v.dataHora!.toLocal();
+      final d = DateTime(local.year, local.month, local.day);
       porDia[d] = (porDia[d] ?? 0) + v.valorTotal;
     }
     if (porDia.isEmpty) return _vazio();
@@ -278,62 +264,99 @@ class _RelatoriosPageState extends State<RelatoriosPage> {
     );
   }
 
-  Widget _graficoMetodos(_Relatorio r) {
+  /// Barras horizontais: cada método ocupa uma linha própria (nome, valor e
+  /// percentual), então os nomes nunca se sobrepõem, mesmo no celular.
+  Widget _graficoMetodos(DadosRelatorio r) {
     final porMetodo = <MetodoPagamento, double>{};
-    for (final p in r.dividas.expand((d) => d.pagamentos)) {
+    for (final p in r.pagamentos) {
       final m = p.metodo ?? MetodoPagamento.DINHEIRO;
       porMetodo[m] = (porMetodo[m] ?? 0) + p.valorPago;
     }
-    if (porMetodo.isEmpty) return _vazio();
-    final metodos = MetodoPagamento.values
-        .where(porMetodo.containsKey)
-        .toList();
-    return BarChart(
-      BarChartData(
-        gridData: const FlGridData(drawVerticalLine: false),
-        borderData: FlBorderData(show: false),
-        barTouchData: BarTouchData(
-          touchTooltipData: BarTouchTooltipData(
-            getTooltipItem: (g, _, rod, _) => BarTooltipItem(
-              '${metodos[g.x].label}\n${moeda(rod.toY)}',
-              const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-            ),
-          ),
-        ),
-        titlesData: FlTitlesData(
-          topTitles: const AxisTitles(),
-          rightTitles: const AxisTitles(),
-          leftTitles: AxisTitles(
-            sideTitles: SideTitles(
-              showTitles: true,
-              reservedSize: 56,
-              getTitlesWidget: _eixoValor,
-            ),
-          ),
-          bottomTitles: AxisTitles(
-            sideTitles: SideTitles(
-              showTitles: true,
-              getTitlesWidget: (v, m) => _eixo(metodos[v.toInt()].label),
-            ),
-          ),
-        ),
-        barGroups: [
-          for (var i = 0; i < metodos.length; i++)
-            BarChartGroupData(
-              x: i,
-              barRods: [
-                BarChartRodData(
-                  toY: porMetodo[metodos[i]]!,
-                  color: AppColors.secondary,
-                  width: 28,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(4),
-                  ),
+    if (porMetodo.isEmpty) {
+      return SizedBox(height: _alturaGrafico, child: _vazio());
+    }
+    final linhas = porMetodo.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final total = linhas.fold<double>(0, (t, e) => t + e.value);
+    final maior = linhas.first.value;
+    final pct = NumberFormat.decimalPercentPattern(
+      locale: 'pt_BR',
+      decimalDigits: 0,
+    );
+    return Column(
+      key: const ValueKey('grafico-metodos'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, e) in linhas.indexed)
+          Surgir(
+            ordem: i,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: Gap.sm),
+              child: Semantics(
+                label:
+                    '${e.key.label}: ${moeda(e.value)}, '
+                    '${pct.format(total == 0 ? 0 : e.value / total)} do total',
+                excludeSemantics: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            e.key.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        const SizedBox(width: Gap.sm),
+                        Text(
+                          moeda(e.value),
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        SizedBox(
+                          width: 48,
+                          child: Text(
+                            pct.format(total == 0 ? 0 : e.value / total),
+                            textAlign: TextAlign.right,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: Gap.xs),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: Container(
+                        height: 10,
+                        color: AppColors.secondary.withValues(alpha: .12),
+                        alignment: Alignment.centerLeft,
+                        child: TweenAnimationBuilder<double>(
+                          tween: Tween(
+                            begin: 0,
+                            end: maior == 0 ? 0 : e.value / maior,
+                          ),
+                          duration: const Duration(milliseconds: 600),
+                          curve: Curves.easeOutCubic,
+                          builder: (context, f, _) => FractionallySizedBox(
+                            widthFactor: f.clamp(0, 1),
+                            heightFactor: 1,
+                            child: const ColoredBox(color: AppColors.secondary),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 
@@ -350,7 +373,7 @@ class _RelatoriosPageState extends State<RelatoriosPage> {
     ),
   );
 
-  Widget _tabelaWidget(_Relatorio r) {
+  Widget _tabelaWidget(DadosRelatorio r) {
     switch (_tabela) {
       case _Tabela.vendas:
         if (r.vendas.isEmpty) return _vazio();
@@ -406,14 +429,8 @@ class _RelatoriosPageState extends State<RelatoriosPage> {
             for (final c in r.clientes)
               [
                 Text(c.nome),
-                Text(c.telefone ?? '—'),
-                Text(
-                  moeda(
-                    r.vendas
-                        .where((v) => v.clienteId == c.id)
-                        .fold<double>(0, (t, v) => t + v.valorTotal),
-                  ),
-                ),
+                Text(exibirTelefone(c.telefone)),
+                Text(moeda(r.totalCliente(c.id))),
                 Text(moeda(c.limiteCredito)),
               ],
           ],
@@ -421,7 +438,7 @@ class _RelatoriosPageState extends State<RelatoriosPage> {
     }
   }
 
-  void _exportar(_Relatorio r) {
+  void _exportar(DadosRelatorio r) {
     final num2 = NumberFormat('0.00', 'pt_BR');
     final (cab, linhas, nome) = switch (_tabela) {
       _Tabela.vendas => (
@@ -459,7 +476,7 @@ class _RelatoriosPageState extends State<RelatoriosPage> {
           for (final c in r.clientes)
             [
               c.nome,
-              c.telefone ?? '',
+              exibirTelefone(c.telefone, vazio: ''),
               c.email ?? '',
               num2.format(c.limiteCredito),
             ],

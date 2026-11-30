@@ -45,11 +45,12 @@ class PaginatedSection<T> extends StatelessWidget {
             ],
           ),
           const SizedBox(height: Gap.md),
-          if (c.carregando) const LinearProgressIndicator(),
+          if (c.carregando && r != null)
+            const BarraAtualizando(mensagem: 'Buscando registros'),
           if (c.erro != null)
             ErrorState(mensagem: '${c.erro}', onRetry: c.atualizar)
           else if (r == null)
-            const LoadingState()
+            const LoadingState(mensagem: 'Carregando registros')
           else if (r.content.isEmpty)
             EmptyState(
               icon: Icons.history,
@@ -62,7 +63,10 @@ class PaginatedSection<T> extends StatelessWidget {
                     ),
             )
           else
-            builder(r.content),
+            Surgir(
+              key: ValueKey((r.number, r.size, c.filtros.toString())),
+              child: builder(r.content),
+            ),
           if (r != null)
             Padding(
               padding: const EdgeInsets.only(top: Gap.md),

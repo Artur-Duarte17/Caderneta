@@ -1,12 +1,13 @@
+import 'forms/clientes_form.dart';
 import 'package:flutter/material.dart';
 
-import '../core/api.dart';
+import '../core/snapshot.dart';
 import '../core/app_runtime.dart';
 import '../core/permissoes.dart';
+import '../core/documentos.dart';
 import '../widgets/convite_dialog.dart';
 import '../core/format.dart';
 import '../core/models.dart';
-import '../core/historico_service.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
 
@@ -18,31 +19,26 @@ class ClientesPage extends StatefulWidget {
 
 class _ClientesPageState extends State<ClientesPage> {
   String _busca = '';
+  int _page = 0;
 
   @override
   Widget build(BuildContext context) => AsyncView<Snapshot>(
-    load: Snapshot.load,
+    cache: 'clientes',
+    queryKey: (_page, _busca),
+    mensagem: 'Carregando clientes',
+    mensagemAtualizando: 'Buscando clientes',
+    load: () => AppScope.of(
+      context,
+    ).operacoes.carregar(recurso: 'clientes', page: _page, q: _busca),
     builder: (context, s, reload) {
-      final termo = _busca.toLowerCase();
-      final lista =
-          s.clientes
-              .where(
-                (c) =>
-                    termo.isEmpty ||
-                    c.nome.toLowerCase().contains(termo) ||
-                    (c.telefone ?? '').contains(termo),
-              )
-              .toList()
-            ..sort(
-              (a, b) => a.nome.toLowerCase().compareTo(b.nome.toLowerCase()),
-            );
+      final lista = s.clientes;
 
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           PageHeader(
             titulo: 'Clientes',
-            subtitulo: '${s.clientes.length} cliente(s) cadastrado(s)',
+            subtitulo: '${s.total} cliente(s) cadastrado(s)',
             acoes: [
               FilledButton.icon(
                 onPressed: () => _abrirForm(context, null),
@@ -54,11 +50,20 @@ class _ClientesPageState extends State<ClientesPage> {
           FilterField(
             width: 360,
             child: SearchField(
-              hint: 'Buscar por nome ou telefone',
-              onChanged: (v) => setState(() => _busca = v),
+              hint: 'Buscar por nome, CPF ou telefone',
+              onChanged: (v) => setState(() {
+                _busca = v;
+                _page = 0;
+              }),
             ),
           ),
           const SizedBox(height: Gap.lg),
+          OperacaoPaginador(
+            page: _page,
+            total: s.total,
+            last: s.last,
+            onPage: (p) => setState(() => _page = p),
+          ),
           if (lista.isEmpty)
             const EmptyState(
               icon: Icons.person_off_outlined,
@@ -108,9 +113,12 @@ class _ClientesPageState extends State<ClientesPage> {
             ),
             const SizedBox(height: Gap.md),
             const FormSection('Informações pessoais'),
-            InfoRow('Telefone', c.telefone ?? 'Não informado'),
+            InfoRow(
+              'Telefone',
+              exibirTelefone(c.telefone, vazio: 'Não informado'),
+            ),
             InfoRow('E-mail', c.email ?? 'Não informado'),
-            InfoRow('CPF/CNPJ', c.cpf ?? 'Não informado'),
+            InfoRow('CPF', exibirCpf(c.cpf, vazio: 'Não informado')),
             InfoRow('Endereço', c.endereco ?? 'Não informado'),
             const SizedBox(height: Gap.sm),
             const FormSection('Situação financeira'),
@@ -126,6 +134,57 @@ class _ClientesPageState extends State<ClientesPage> {
               destaque: disponivel < 0 ? AppColors.danger : null,
             ),
             InfoRow('Prazo padrão', '${c.prazoPagamentoPadraoDias} dias'),
+            InfoRow(
+              'Cadastro',
+              c.ativo ? 'Ativo' : 'Desativado — somente consulta',
+            ),
+            OutlinedButton.icon(
+              icon: Icon(
+                c.ativo ? Icons.person_off_outlined : Icons.person_add_alt,
+              ),
+              label: Text(c.ativo ? 'Desativar cliente' : 'Reativar cliente'),
+              onPressed:
+                  c.ativo &&
+                      AppScope.of(context).sessao.usuario?.perfil !=
+                          Perfil.gerente
+                  ? null
+                  : () async {
+                      final runtime = AppScope.of(context);
+                      final ok = await showDialog<bool>(
+                        context: ctx,
+                        builder: (d) => AlertDialog(
+                          title: Text(
+                            c.ativo
+                                ? 'Desativar cliente?'
+                                : 'Reativar cliente?',
+                          ),
+                          content: Text(
+                            c.ativo
+                                ? 'O histórico será mantido. Vendas, edições e recebimentos ficarão bloqueados até reativar.'
+                                : 'O cliente voltará a permitir operações. Histórico e limite serão mantidos.',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(d, false),
+                              child: const Text('Cancelar'),
+                            ),
+                            FilledButton(
+                              onPressed: () => Navigator.pop(d, true),
+                              child: const Text('Confirmar'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (ok != true || !ctx.mounted) return;
+                      try {
+                        await runtime.clientes.alterarAtivo(c.id, !c.ativo);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        runtime.historico.dadosAlterados();
+                      } catch (e) {
+                        if (ctx.mounted) toast(ctx, '$e', erro: true);
+                      }
+                    },
+            ),
           ],
         );
       },
@@ -133,11 +192,17 @@ class _ClientesPageState extends State<ClientesPage> {
   }
 
   Future<void> _abrirForm(BuildContext context, Cliente? c) async {
+    if (c != null && !c.ativo) {
+      toast(context, 'Cliente desativado: somente consulta.', erro: true);
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
-      builder: (_) => _ClienteForm(cliente: c),
+      builder: (_) => ClienteForm(cliente: c),
     );
-    if (ok == true) HistoricoService.instance.dadosAlterados();
+    if (ok == true && context.mounted) {
+      AppScope.read(context).historico.dadosAlterados();
+    }
   }
 }
 
@@ -198,7 +263,7 @@ class _ClienteCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                     Text(
-                      cliente.telefone ?? 'Sem telefone',
+                      exibirTelefone(cliente.telefone, vazio: 'Sem telefone'),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
@@ -245,17 +310,18 @@ class _ClienteCard extends StatelessWidget {
               const SizedBox(width: Gap.sm),
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: onEditar,
+                  onPressed: cliente.ativo ? onEditar : null,
                   icon: const Icon(Icons.edit_outlined, size: 18),
                   label: const Text('Editar'),
                 ),
               ),
             ],
           ),
-          if (pode(
-            AppScope.of(context).sessao.usuario?.perfil,
-            Acao.gerarConvite,
-          )) ...[
+          if (cliente.ativo &&
+              pode(
+                AppScope.of(context).sessao.usuario?.perfil,
+                Acao.gerarConvite,
+              )) ...[
             const SizedBox(height: Gap.sm),
             OutlinedButton.icon(
               onPressed: () => showDialog(
@@ -270,258 +336,5 @@ class _ClienteCard extends StatelessWidget {
         ],
       ),
     ),
-  );
-}
-
-class _ClienteForm extends StatefulWidget {
-  const _ClienteForm({this.cliente});
-  final Cliente? cliente;
-  @override
-  State<_ClienteForm> createState() => _ClienteFormState();
-}
-
-class _ClienteFormState extends State<_ClienteForm> {
-  final _form = GlobalKey<FormState>();
-  late final _nome = TextEditingController(text: widget.cliente?.nome);
-  late final _tel = TextEditingController(text: widget.cliente?.telefone);
-  late final _email = TextEditingController(text: widget.cliente?.email);
-  late final _cpf = TextEditingController(text: widget.cliente?.cpf);
-  late final _end = TextEditingController(text: widget.cliente?.endereco);
-  late final _limite = TextEditingController(
-    text: widget.cliente?.limiteCredito.toStringAsFixed(2).replaceAll('.', ','),
-  );
-  late final _prazo = TextEditingController(
-    text: '${widget.cliente?.prazoPagamentoPadraoDias ?? 30}',
-  );
-  final _fNome = TextEditingController(),
-      _fTel = TextEditingController(),
-      _fEmail = TextEditingController();
-  final _fCpf = TextEditingController(), _fEnd = TextEditingController();
-  bool _temFiador = false;
-  bool _salvando = false;
-
-  @override
-  void dispose() {
-    for (final c in [
-      _nome,
-      _tel,
-      _email,
-      _cpf,
-      _end,
-      _limite,
-      _prazo,
-      _fNome,
-      _fTel,
-      _fEmail,
-      _fCpf,
-      _fEnd,
-    ]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  bool get _editando => widget.cliente != null;
-
-  String? _obrigatorio(String? v) =>
-      (v == null || v.trim().isEmpty) ? 'Campo obrigatório' : null;
-  String? _opt(TextEditingController c) =>
-      c.text.trim().isEmpty ? null : c.text.trim();
-
-  Future<void> _salvar() async {
-    if (_salvando || !_form.currentState!.validate()) return;
-    setState(() => _salvando = true);
-    final dados = {
-      'nome': _nome.text.trim(),
-      'telefone': _tel.text.trim(),
-      'email': _opt(_email),
-      'endereco': _opt(_end),
-      'limiteCredito': parseValor(_limite.text) ?? 0,
-      'prazoPagamentoPadraoDias': int.tryParse(_prazo.text) ?? 30,
-    };
-    try {
-      if (_editando) {
-        await Api.instance.atualizarCliente(widget.cliente!.id, dados);
-      } else {
-        final novo = await Api.instance.criarCliente({
-          ...dados,
-          'cpf': _cpf.text.trim(),
-        });
-        if (_temFiador) {
-          await Api.instance.criarFiadorParaCliente(novo.id, {
-            'nome': _fNome.text.trim(),
-            'telefone': _fTel.text.trim(),
-            'email': _opt(_fEmail),
-            'cpf': _opt(_fCpf),
-            'endereco': _opt(_fEnd),
-          });
-        }
-      }
-      if (!mounted) return;
-      toast(
-        context,
-        _editando
-            ? 'Cliente atualizado com sucesso'
-            : 'Cliente cadastrado com sucesso',
-      );
-      Navigator.pop(context, true);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _salvando = false);
-      toast(context, '$e', erro: true);
-    }
-  }
-
-  Widget _row(List<Widget> campos) => LayoutBuilder(
-    builder: (_, c) => c.maxWidth < 480
-        ? Column(
-            children: [
-              for (final f in campos)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: Gap.md),
-                  child: f,
-                ),
-            ],
-          )
-        : Padding(
-            padding: const EdgeInsets.only(bottom: Gap.md),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (var i = 0; i < campos.length; i++) ...[
-                  if (i > 0) const SizedBox(width: Gap.md),
-                  Expanded(child: campos[i]),
-                ],
-              ],
-            ),
-          ),
-  );
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(_editando ? 'Editar cliente' : 'Novo cliente'),
-    content: SizedBox(
-      width: 600,
-      child: Form(
-        key: _form,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const FormSection('Dados pessoais'),
-              _row([
-                TextFormField(
-                  controller: _nome,
-                  decoration: const InputDecoration(
-                    labelText: 'Nome completo *',
-                  ),
-                  validator: _obrigatorio,
-                ),
-              ]),
-              _row([
-                TextFormField(
-                  controller: _tel,
-                  decoration: const InputDecoration(labelText: 'Telefone *'),
-                  validator: _obrigatorio,
-                ),
-                TextFormField(
-                  controller: _email,
-                  decoration: const InputDecoration(labelText: 'E-mail'),
-                ),
-              ]),
-              _row([
-                TextFormField(
-                  controller: _cpf,
-                  enabled: !_editando,
-                  decoration: InputDecoration(
-                    labelText: 'CPF/CNPJ *',
-                    helperText: _editando ? 'Não pode ser alterado' : null,
-                  ),
-                  validator: _editando ? null : _obrigatorio,
-                ),
-              ]),
-              _row([
-                TextFormField(
-                  controller: _end,
-                  decoration: const InputDecoration(labelText: 'Endereço'),
-                  maxLines: 2,
-                ),
-              ]),
-              const FormSection('Crédito'),
-              _row([
-                TextFormField(
-                  controller: _limite,
-                  decoration: const InputDecoration(
-                    labelText: 'Limite de crédito',
-                    prefixText: r'R$ ',
-                  ),
-                ),
-                TextFormField(
-                  controller: _prazo,
-                  decoration: const InputDecoration(
-                    labelText: 'Prazo de pagamento',
-                    suffixText: 'dias',
-                  ),
-                ),
-              ]),
-              if (!_editando) ...[
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Adicionar fiador'),
-                  value: _temFiador,
-                  onChanged: (v) => setState(() => _temFiador = v),
-                ),
-                if (_temFiador) ...[
-                  const FormSection('Fiador'),
-                  _row([
-                    TextFormField(
-                      controller: _fNome,
-                      decoration: const InputDecoration(
-                        labelText: 'Nome completo *',
-                      ),
-                      validator: _obrigatorio,
-                    ),
-                  ]),
-                  _row([
-                    TextFormField(
-                      controller: _fTel,
-                      decoration: const InputDecoration(
-                        labelText: 'Telefone *',
-                      ),
-                      validator: _obrigatorio,
-                    ),
-                    TextFormField(
-                      controller: _fEmail,
-                      decoration: const InputDecoration(labelText: 'E-mail'),
-                    ),
-                  ]),
-                  _row([
-                    TextFormField(
-                      controller: _fCpf,
-                      decoration: const InputDecoration(labelText: 'CPF/CNPJ'),
-                    ),
-                    TextFormField(
-                      controller: _fEnd,
-                      decoration: const InputDecoration(labelText: 'Endereço'),
-                    ),
-                  ]),
-                ],
-              ],
-            ],
-          ),
-        ),
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: _salvando ? null : () => Navigator.pop(context),
-        child: const Text('Cancelar'),
-      ),
-      BusyButton(
-        label: _editando ? 'Salvar alterações' : 'Cadastrar',
-        busy: _salvando,
-        onPressed: _salvar,
-      ),
-    ],
   );
 }

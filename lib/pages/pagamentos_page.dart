@@ -1,12 +1,15 @@
+import '../widgets/apresentacao_status.dart';
+import 'forms/pagamentos_form.dart';
 import 'package:flutter/material.dart';
 
-import '../core/api.dart';
+import '../core/snapshot.dart';
+import '../core/app_runtime.dart';
+import '../core/comprovante.dart';
 import '../core/format.dart';
 import '../core/models.dart';
-import '../core/historico_service.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
-import 'vendas_page.dart' show periodos, dentroDoPeriodo;
+import '../core/periodos.dart';
 
 class PagamentosPage extends StatefulWidget {
   const PagamentosPage({super.key});
@@ -16,12 +19,23 @@ class PagamentosPage extends StatefulWidget {
 
 class _PagamentosPageState extends State<PagamentosPage> {
   String _busca = '';
+  int _page = 0;
   Status? _status;
   int _periodo = 0;
 
   @override
   Widget build(BuildContext context) => AsyncView<Snapshot>(
-    load: Snapshot.load,
+    cache: 'pagamentos',
+    queryKey: (_page, _busca, _status, _periodo),
+    mensagem: 'Carregando dívidas e pagamentos',
+    mensagemAtualizando: 'Buscando dívidas',
+    load: () => AppScope.of(context).operacoes.carregar(
+      recurso: 'dividas',
+      page: _page,
+      q: _busca,
+      status: _status?.backend,
+      periodo: _periodo,
+    ),
     builder: (context, s, _) {
       final termo = _busca.toLowerCase();
       final lista =
@@ -43,17 +57,6 @@ class _PagamentosPageState extends State<PagamentosPage> {
               );
             });
 
-      final abertas = lista.where((d) => d.status.emAberto);
-      final inicioMes = DateTime(DateTime.now().year, DateTime.now().month);
-      final pagsMes = lista
-          .expand((d) => d.pagamentos)
-          .where(
-            (p) =>
-                p.dataPagamento != null &&
-                !p.dataPagamento!.isBefore(inicioMes),
-          );
-      final vencidas = lista.where((d) => d.status == Status.vencida);
-
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -61,37 +64,7 @@ class _PagamentosPageState extends State<PagamentosPage> {
             titulo: 'Pagamentos',
             subtitulo: 'Acompanhe dívidas e registre pagamentos recebidos',
           ),
-          ResponsiveGrid(
-            minWidth: 240,
-            children: [
-              StatCard(
-                label: 'Saldo pendente',
-                valor: moeda(
-                  abertas.fold<double>(0, (t, d) => t + d.valorPendente),
-                ),
-                icon: Icons.account_balance_wallet_outlined,
-                rodape: '${abertas.length} dívida(s) em aberto',
-              ),
-              StatCard(
-                label: 'Recebido no mês',
-                valor: moeda(
-                  pagsMes.fold<double>(0, (t, p) => t + p.valorPago),
-                ),
-                icon: Icons.payments_outlined,
-                cor: AppColors.success,
-                rodape: '${pagsMes.length} pagamento(s)',
-              ),
-              StatCard(
-                label: 'Dívidas vencidas',
-                valor: '${vencidas.length}',
-                icon: Icons.warning_amber_rounded,
-                cor: AppColors.danger,
-                rodape: moeda(
-                  vencidas.fold<double>(0, (t, d) => t + d.valorPendente),
-                ),
-              ),
-            ],
-          ),
+          const ResumoOperacional(vendas: false),
           const SizedBox(height: Gap.lg),
           Wrap(
             spacing: Gap.md,
@@ -102,7 +75,10 @@ class _PagamentosPageState extends State<PagamentosPage> {
                 width: 300,
                 child: SearchField(
                   hint: 'Buscar cliente',
-                  onChanged: (v) => setState(() => _busca = v),
+                  onChanged: (v) => setState(() {
+                    _busca = v;
+                    _page = 0;
+                  }),
                 ),
               ),
               FilterField(
@@ -113,7 +89,10 @@ class _PagamentosPageState extends State<PagamentosPage> {
                     null: 'Todos',
                     for (final st in Status.values) st: st.label,
                   },
-                  onChanged: (v) => setState(() => _status = v),
+                  onChanged: (v) => setState(() {
+                    _status = v;
+                    _page = 0;
+                  }),
                 ),
               ),
               FilterField(
@@ -121,12 +100,21 @@ class _PagamentosPageState extends State<PagamentosPage> {
                   label: 'Emissão',
                   value: _periodo,
                   itens: periodos,
-                  onChanged: (v) => setState(() => _periodo = v),
+                  onChanged: (v) => setState(() {
+                    _periodo = v;
+                    _page = 0;
+                  }),
                 ),
               ),
             ],
           ),
           const SizedBox(height: Gap.lg),
+          OperacaoPaginador(
+            page: _page,
+            total: s.total,
+            last: s.last,
+            onPage: (p) => setState(() => _page = p),
+          ),
           if (lista.isEmpty)
             const EmptyState(
               icon: Icons.inbox_outlined,
@@ -140,7 +128,9 @@ class _PagamentosPageState extends State<PagamentosPage> {
                   _DividaCard(
                     divida: d,
                     cliente: s.nomeCliente(d.clienteId),
-                    onPagar: () => _pagar(context, s, d),
+                    onPagar: d.clienteAtivo
+                        ? () => _pagar(context, s, d)
+                        : null,
                   ),
               ],
             ),
@@ -153,9 +143,11 @@ class _PagamentosPageState extends State<PagamentosPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) =>
-          _PagamentoForm(divida: d, cliente: s.nomeCliente(d.clienteId)),
+          PagamentoForm(divida: d, cliente: s.nomeCliente(d.clienteId)),
     );
-    if (ok == true) HistoricoService.instance.dadosAlterados();
+    if (ok == true && context.mounted) {
+      AppScope.read(context).historico.dadosAlterados();
+    }
   }
 }
 
@@ -167,7 +159,7 @@ class _DividaCard extends StatelessWidget {
   });
   final Divida divida;
   final String cliente;
-  final VoidCallback onPagar;
+  final VoidCallback? onPagar;
 
   Widget _valor(
     BuildContext context,
@@ -262,6 +254,42 @@ class _DividaCard extends StatelessWidget {
                 ],
               ),
             ),
+            if (AppScope.of(context).sessao.usuario?.perfil == Perfil.gerente &&
+                d.status.emAberto)
+              TextButton.icon(
+                icon: const Icon(Icons.event),
+                label: const Text('Renegociar vencimento'),
+                onPressed: !d.clienteAtivo
+                    ? null
+                    : () async {
+                        final escolhido = await showDatePicker(
+                          context: context,
+                          initialDate: d.dataVencimento ?? DateTime.now(),
+                          firstDate: d.dataEmissao ?? DateTime(2000),
+                          lastDate: DateTime.now().add(
+                            const Duration(days: 3650),
+                          ),
+                        );
+                        if (escolhido == null || !context.mounted) return;
+                        try {
+                          await executarComCarregamento(
+                            context,
+                            'Atualizando vencimento',
+                            () => AppScope.read(
+                              context,
+                            ).dividas.renegociar(d.id, escolhido),
+                          );
+                          if (context.mounted) {
+                            AppScope.read(context).historico.dadosAlterados();
+                          }
+                          if (context.mounted) {
+                            toast(context, 'Vencimento atualizado');
+                          }
+                        } catch (e) {
+                          if (context.mounted) toast(context, '$e', erro: true);
+                        }
+                      },
+              ),
             if (d.pagamentos.isNotEmpty) ...[
               const SizedBox(height: Gap.md),
               Text(
@@ -287,9 +315,19 @@ class _DividaCard extends StatelessWidget {
                         style: const TextStyle(fontWeight: FontWeight.w500),
                       ),
                       const Spacer(),
-                      Text(
-                        '${data(p.dataPagamento)} · ${p.metodo?.label ?? '—'}',
-                        style: Theme.of(context).textTheme.bodySmall,
+                      if (p.id != null)
+                        IconButton(
+                          tooltip: 'Comprovante do pagamento',
+                          onPressed: () => abrirComprovante(
+                            '/dividas/${d.id}/pagamentos/${p.id}/comprovante',
+                          ),
+                          icon: const Icon(Icons.print, size: 18),
+                        ),
+                      Flexible(
+                        child: Text(
+                          '${data(p.dataPagamento)} · ${p.metodo?.label ?? '—'}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
                       ),
                     ],
                   ),
@@ -316,147 +354,6 @@ class _DividaCard extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _PagamentoForm extends StatefulWidget {
-  const _PagamentoForm({required this.divida, required this.cliente});
-  final Divida divida;
-  final String cliente;
-  @override
-  State<_PagamentoForm> createState() => _PagamentoFormState();
-}
-
-class _PagamentoFormState extends State<_PagamentoForm> {
-  final _form = GlobalKey<FormState>();
-  final _valor = TextEditingController();
-  MetodoPagamento? _metodo;
-  bool _salvando = false;
-
-  @override
-  void dispose() {
-    _valor.dispose();
-    super.dispose();
-  }
-
-  double get _pendente => widget.divida.valorPendente;
-
-  Future<void> _salvar() async {
-    if (_salvando || !_form.currentState!.validate()) return;
-    setState(() => _salvando = true);
-    try {
-      await Api.instance.registrarPagamento(
-        widget.divida.id,
-        parseValor(_valor.text)!,
-        _metodo!,
-      );
-      if (!mounted) return;
-      toast(context, 'Pagamento registrado com sucesso');
-      Navigator.pop(context, true);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _salvando = false);
-      toast(context, '$e', erro: true);
-    }
-  }
-
-  Widget? _aviso() {
-    final v = parseValor(_valor.text);
-    if (v == null || v <= 0 || v > _pendente + .001) return null;
-    final quita = (v - _pendente).abs() < .01;
-    return Pill(
-      cor: quita ? AppColors.success : AppColors.info,
-      icon: quita ? Icons.check_circle : Icons.timelapse,
-      label: quita
-          ? 'Este pagamento quita a dívida'
-          : 'Pagamento parcial · restará ${moeda(_pendente - v)}',
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final aviso = _aviso();
-    return AlertDialog(
-      title: const Text('Registrar pagamento'),
-      content: SizedBox(
-        width: 440,
-        child: SingleChildScrollView(
-          child: Form(
-            key: _form,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                InfoRow(
-                  'Dívida',
-                  '${widget.divida.vendaId == null ? '#${widget.divida.id}' : 'Venda #${widget.divida.vendaId}'} · ${widget.cliente}',
-                ),
-                InfoRow(
-                  'Valor pendente',
-                  moeda(_pendente),
-                  destaque: AppColors.danger,
-                ),
-                const SizedBox(height: Gap.md),
-                TextFormField(
-                  controller: _valor,
-                  autofocus: true,
-                  decoration: InputDecoration(
-                    labelText: 'Valor pago *',
-                    prefixText: r'R$ ',
-                    suffixIcon: TextButton(
-                      onPressed: () => setState(
-                        () => _valor.text = _pendente
-                            .toStringAsFixed(2)
-                            .replaceAll('.', ','),
-                      ),
-                      child: const Text('Total'),
-                    ),
-                  ),
-                  onChanged: (_) => setState(() {}),
-                  validator: (t) {
-                    final v = parseValor(t ?? '');
-                    if (v == null || v <= 0) return 'Informe um valor válido';
-                    if (v > _pendente + .001) {
-                      return 'Valor maior que o pendente';
-                    }
-                    return null;
-                  },
-                ),
-                if (aviso != null) ...[
-                  const SizedBox(height: Gap.sm),
-                  Align(alignment: Alignment.centerLeft, child: aviso),
-                ],
-                const SizedBox(height: Gap.md),
-                DropdownButtonFormField<MetodoPagamento>(
-                  isExpanded: true,
-                  initialValue: _metodo,
-                  decoration: const InputDecoration(
-                    labelText: 'Método de pagamento *',
-                  ),
-                  validator: (v) => v == null ? 'Selecione o método' : null,
-                  items: [
-                    for (final m in MetodoPagamento.values)
-                      DropdownMenuItem(value: m, child: Text(m.label)),
-                  ],
-                  onChanged: (v) => setState(() => _metodo = v),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _salvando ? null : () => Navigator.pop(context),
-          child: const Text('Cancelar'),
-        ),
-        BusyButton(
-          label: 'Confirmar pagamento',
-          busy: _salvando,
-          onPressed: _salvar,
-        ),
-      ],
     );
   }
 }
